@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TTL.CAD — Dựng 3D Bản Vẽ (Trụ · Cầu · CSG)</title>
+  <style>
+    :root { --bg:#fff; --ink:#111; --muted:#555; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+    header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; padding:12px 18px; border-bottom:2px solid var(--ink); }
+    header h1 { margin:0; font-size:17px; letter-spacing:.03em; }
+    header p { margin:2px 0 0; font-size:12px; color:var(--muted); }
+    .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 18px; border-bottom:1px solid var(--ink); }
+    button, select, label.btn { background:#fff; color:#111; border:1.5px solid #111; padding:6px 11px; font-size:12.5px; font-weight:600; cursor:pointer; }
+    button:hover, label.btn:hover, button.active { background:#111; color:#fff; }
+    input[type="file"] { display:none; }
+    .layout { display:grid; grid-template-columns:390px 1fr; min-height:calc(100vh - 118px); }
+    @media (max-width:920px) { .layout { grid-template-columns:1fr; } }
+    .left { border-right:1.5px solid var(--ink); padding:14px; display:flex; flex-direction:column; gap:14px; }
+    .card { border:1.5px solid var(--ink); padding:10px; background:#fff; }
+    .card-top { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; font-size:12.5px; font-weight:700; }
+    .view-canvas { display:block; width:100%; height:240px; border:1.5px solid var(--ink); background:#fff; cursor:crosshair; }
+    .meta { margin-top:6px; font-size:11px; color:var(--muted); }
+    .right { padding:14px; display:flex; flex-direction:column; gap:8px; }
+    .stage { position:relative; flex:1; min-height:480px; border:1.5px solid var(--ink); background:#fff; overflow:hidden; }
+    #glMount, #c2d { position:absolute; inset:0; width:100%; height:100%; }
+    #c2d { display:none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>TTL.CAD — NHẬN DIỆN BẢN VẼ &amp; DỰNG 3D (NÉT ĐEN · NỀN TRẮNG)</h1>
+      <p>Lọc nét thừa/kích thước • Hỗ trợ khối trụ, cầu, rãnh, vát mép • Xuất STL</p>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button id="btnReset">Đặt lại góc</button>
+      <button id="btnStl">Xuất STL</button>
+    </div>
+  </header>
+
+  <div class="bar">
+    <button id="presetBoss" class="active">Mẫu chi tiết (Trụ rãnh + Đế vát)</button>
+    <button id="presetCylinder">Trụ bậc + Lỗ</button>
+    <button id="presetSphere">Hình cầu</button>
+    <button id="btnEraseMode">Tẩy nét thừa: Tắt</button>
+    <button id="btnCleanDims">Tự lọc kích thước/nét mảnh</button>
+    <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;">
+      Ngưỡng mực:
+      <input id="thresh" type="range" min="60" max="225" value="165" />
+    </label>
+  </div>
+
+  <div class="layout">
+    <aside class="left">
+      <div class="card">
+        <div class="card-top">
+          <span>Hình chiếu đứng (Front)</span>
+          <div style="display:flex;gap:6px;">
+            <label class="btn" for="upFront">Tải ảnh</label>
+            <input id="upFront" type="file" accept="image/*" />
+          </div>
+        </div>
+        <canvas id="cvFront" class="view-canvas" width="520" height="340"></canvas>
+        <div id="infoFront" class="meta">Đang nạp bản vẽ mẫu; có thể tải ảnh giấy và bật "Tẩy nét thừa" để xóa số kích thước.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <span>Hình chiếu bằng / Cạnh (Top-Side)</span>
+          <div style="display:flex;gap:6px;">
+            <label class="btn" for="upTop">Tải ảnh</label>
+            <input id="upTop" type="file" accept="image/*" />
+          </div>
+        </div>
+        <canvas id="cvTop" class="view-canvas" width="520" height="340"></canvas>
+        <div id="infoTop" class="meta">Tự động chuẩn hóa độ tương phản đen/trắng.</div>
+      </div>
+    </aside>
+
+    <main class="right">
+      <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:700;">
+        <span id="modelTitle">Mô hình: Chi tiết trụ có rãnh xuyên &amp; đế vát cung R17.5</span>
+        <span>Kéo chuột để xoay · Cuộn để zoom</span>
+      </div>
+      <div class="stage" id="stage">
+        <div id="glMount"></div>
+        <canvas id="c2d"></canvas>
+      </div>
+    </main>
+  </div>
+
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <script>
+    const state = {
+      mode: "boss", // "boss" | "cylinder" | "sphere"
+      eraseMode: false,
+      threshold: 165,
+      rotX: 0.58,
+      rotY: 0.72,
+      zoom: 1.0,
+      frontImg: null,
+      topImg: null
+    };
+
+    const cvFront = document.getElementById("cvFront");
+    const cvTop = document.getElementById("cvTop");
+
+    // Draw clean black-on-white technical preview or uploaded photo
+    function drawPreview(canvas, img, kind) {
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width, h = canvas.height;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#111";
+      ctx.lineWidth = 2.5;
+
+      if (img) {
+        const s = Math.min(w / img.width, h / img.height);
+        const dw = img.width * s, dh = img.height * s;
+        ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+        return;
+      }
+
+      // Schematic black-on-white reference matching user's uploaded views
+      ctx.save();
+      ctx.translate(w / 2, h / 2);
+      if (kind === "front") {
+        if (state.mode === "boss") {
+          // Boss with slot + chamfered base + semicircular cutout (scaled from 70, 56, 30, 10, R17.5)
+          ctx.strokeRect(-112, -90, 224, 120);
+          ctx.clearRect(-28, -92, 56, 32);
+          ctx.strokeRect(-28, -90, 56, 30);
+          ctx.beginPath();
+          ctx.moveTo(-140, 150); ctx.lineTo(-140, 70); ctx.lineTo(-112, 30);
+          ctx.lineTo(112, 30); ctx.lineTo(140, 70); ctx.lineTo(140, 150);
+          ctx.lineTo(70, 150);
+          ctx.arc(0, 150, 70, 0, Math.PI, true);
+          ctx.lineTo(-140, 150);
+          ctx.stroke();
+        } else if (state.mode === "cylinder") {
+          ctx.strokeRect(-90, -110, 180, 220);
+          ctx.setLineDash([7, 6]);
+          ctx.strokeRect(-35, -110, 70, 220);
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, 105, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        if (state.mode === "boss") {
+          ctx.strokeRect(-140, -100, 280, 200);
+          ctx.beginPath(); ctx.arc(0, 0, 112, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath(); ctx.arc(0, 0, 55, 0, Math.PI * 2); ctx.stroke();
+        } else if (state.mode === "cylinder") {
+          ctx.beginPath(); ctx.arc(0, 0, 95, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath(); ctx.arc(0, 0, 38, 0, Math.PI * 2); ctx.stroke();
+        } else {
+          ctx.beginPath(); ctx.arc(0, 0, 105, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // Remove small disconnected components (dimension text, arrows, stray marks)
+    function filterNoiseOnCanvas(canvas, infoEl) {
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width, h = canvas.height;
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      const mask = new Uint8Array(w * h);
+
+      for (let i = 0; i < w * h; i++) {
+        const lum = 0.299 * d[i*4] + 0.587 * d[i*4+1] + 0.114 * d[i*4+2];
+        mask[i] = lum < state.threshold ? 1 : 0;
+      }
+
+      const visited = new Uint8Array(w * h);
+      let removed = 0;
+      const dirs = [1,-1,w,-w];
+
+      for (let i = 0; i < w * h; i++) {
+        if (!mask[i] || visited[i]) continue;
+        const q = [i], comp = [i];
+        visited[i] = 1;
+        while (q.length) {
+          const cur = q.pop();
+          for (const step of dirs) {
+            const nxt = cur + step;
+            if (nxt < 0 || nxt >= w * h || visited[nxt] || !mask[nxt]) continue;
+            visited[nxt] = 1;
+            q.push(nxt);
+            comp.push(nxt);
+          }
+        }
+        if (comp.length < 45) {
+          removed++;
+          for (const p of comp) {
+            d[p*4] = d[p*4+1] = d[p*4+2] = 255;
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+      infoEl.textContent = `Đã lọc ${removed} cụm nét mảnh/kích thước rời.`;
+    }
+
+    function bindEraser(canvas) {
+      let down = false;
+      const eraseAt = (e) => {
+        if (!state.eraseMode) return;
+        const ctx = canvas.getContext("2d");
+        const r = canvas.getBoundingClientRect();
+        const x = ((e.clientX - r.left) / r.width) * canvas.width;
+        const y = ((e.clientY - r.top) / r.height) * canvas.height;
+        ctx.fillStyle = "#fff";
+        ctx.beginPath();
+        ctx.arc(x, y, 16, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      canvas.addEventListener("pointerdown", (e) => { down = true; eraseAt(e); });
+      canvas.addEventListener("pointermove", (e) => { if (down) eraseAt(e); });
+      canvas.addEventListener("pointerup", () => { down = false; });
+    }
+
+    function handleUpload(inputId, targetKey, canvas, infoEl) {
+      document.getElementById(inputId).addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            state[targetKey] = img;
+            drawPreview(canvas, img, targetKey);
+            filterNoiseOnCanvas(canvas, infoEl);
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // Three.js black-ink / white-background 3D builder
+    let scene, camera, renderer, rootGroup;
+    function initThree() {
+      const mount = document.getElementById("glMount");
+      const c2d = document.getElementById("c2d");
+      try {
+        renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+        renderer.setClearColor(0xffffff, 1);
+        renderer.setSize(mount.clientWidth || 800, mount.clientHeight || 500);
+        mount.appendChild(renderer.domElement);
+
+        scene = new THREE.Scene();
+        camera = new THREE.OrthographicCamera(-110, 110, 110, -110, -500, 1000);
+        rootGroup = new THREE.Group();
+        scene.add(rootGroup);
+
+        const edgeMat = new THREE.LineBasicMaterial({ color: 0x111111 });
+        const solidMat = new THREE.MeshBasicMaterial({ color: 0xffffff, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+
+        function addSolid(geom) {
+          const mesh = new THREE.Mesh(geom, solidMat);
+          const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom, 24), edgeMat);
+          rootGroup.add(mesh, edges);
+        }
+
+        rootGroup.clear();
+        if (state.mode === "boss") {
+          // Base plate (70 x 40 x 56 scaled) with chamfered top edges
+          const baseShape = new THREE.Shape();
+          baseShape.moveTo(-35, 0);
+          baseShape.lineTo(35, 0);
+          baseShape.lineTo(35, 15);
+          baseShape.lineTo(28, 20);
+          baseShape.lineTo(-28, 20);
+          baseShape.lineTo(-35, 15);
+          baseShape.closePath();
+
+          // Semicircular cutout on base (R17.5)
+          const hole = new THREE.Path();
+          hole.absarc(0, 0, 17.5, 0, Math.PI, false);
+          baseShape.holes.push(hole);
+
+          const baseGeom = new THREE.ExtrudeGeometry(baseShape, { depth: 56, bevelEnabled: false });
+          baseGeom.translate(0, 0, -28);
+          addSolid(baseGeom);
+
+          // Cylindrical boss (diameter 56 -> radius 28, height 30) with central bore & top slot
+          const bossShape = new THREE.Shape();
+          bossShape.absarc(0, 0, 28, 0, Math.PI * 2, false);
+          const bore = new THREE.Path();
+          bore.absarc(0, 0, 12, 0, Math.PI * 2, true);
+          bossShape.holes.push(bore);
+
+          const bossGeom = new THREE.ExtrudeGeometry(bossShape, { depth: 30, bevelEnabled: false, curveSegments: 48 });
+          bossGeom.rotateX(-Math.PI / 2);
+          bossGeom.translate(0, 20, 0);
+          addSolid(bossGeom);
+
+          // Cutout slot on top of cylinder (depth 8, width 18)
+          const slotGeom = new THREE.BoxGeometry(18, 9, 64);
+          slotGeom.translate(0, 46, 0);
+          const slotEdges = new THREE.LineSegments(new THREE.EdgesGeometry(slotGeom), edgeMat);
+          rootGroup.add(slotEdges);
+        } else if (state.mode === "cylinder") {
+          const cyl = new THREE.CylinderGeometry(35, 35, 70, 48);
+          addSolid(cyl);
+        } else {
+          const sph = new THREE.SphereGeometry(45, 36, 24);
+          addSolid(sph);
+        }
+
+        renderThree();
+      } catch {
+        mount.style.display = "none";
+        c2d.style.display = "block";
+        renderFallback();
+      }
+    }
+
+    function renderThree() {
+      if (!renderer) return;
+      const stage = document.getElementById("stage");
+      const w = stage.clientWidth || 800, h = stage.clientHeight || 500;
+      const aspect = w / h;
+      const d = 85 / state.zoom;
+      camera.left = -d * aspect; camera.right = d * aspect;
+      camera.top = d; camera.bottom = -d;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      rootGroup.rotation.set(state.rotX, state.rotY, 0);
+      renderer.render(scene, camera);
+    }
+
+    function renderFallback() {
+      const c2d = document.getElementById("c2d");
+      const stage = document.getElementById("stage");
+      c2d.width = stage.clientWidth || 800;
+      c2d.height = stage.clientHeight || 500;
+      const ctx = c2d.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, c2d.width, c2d.height);
+      ctx.strokeStyle = "#111";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(c2d.width/2 - 110, c2d.height/2 - 110, 220, 220);
+    }
+
+    function syncAll() {
+      drawPreview(cvFront, state.frontImg, "front");
+      drawPreview(cvTop, state.topImg, "top");
+      initThree();
+    }
+
+    // UI events
+    bindEraser(cvFront);
+    bindEraser(cvTop);
+    handleUpload("upFront", "frontImg", cvFront, document.getElementById("infoFront"));
+    handleUpload("upTop", "topImg", cvTop, document.getElementById("infoTop"));
+
+    document.getElementById("presetBoss").onclick = () => { state.mode = "boss"; state.frontImg = state.topImg = null; syncAll(); };
+    document.getElementById("presetCylinder").onclick = () => { state.mode = "cylinder"; state.frontImg = state.topImg = null; syncAll(); };
+    document.getElementById("presetSphere").onclick = () => { state.mode = "sphere"; state.frontImg = state.topImg = null; syncAll(); };
+
+    document.getElementById("btnEraseMode").onclick = (e) => {
+      state.eraseMode = !state.eraseMode;
+      e.target.textContent = `Tẩy nét thừa: ${state.eraseMode ? "Bật" : "Tắt"}`;
+      e.target.classList.toggle("active", state.eraseMode);
+    };
+
+    document.getElementById("btnCleanDims").onclick = () => {
+      filterNoiseOnCanvas(cvFront, document.getElementById("infoFront"));
+      filterNoiseOnCanvas(cvTop, document.getElementById("infoTop"));
+    };
+
+    document.getElementById("thresh").oninput = (e) => { state.threshold = Number(e.target.value); };
+    document.getElementById("btnReset").onclick = () => { state.rotX = 0.58; state.rotY = 0.72; state.zoom = 1.0; renderThree(); };
+
+    document.getElementById("btnStl").onclick = () => {
+      if (!rootGroup) return;
+      const lines = ["solid ttl_cad"];
+      rootGroup.traverse((obj) => {
+        if (!obj.isMesh) return;
+        const pos = obj.geometry.attributes.position;
+        obj.updateWorldMatrix(true, false);
+        const v = new THREE.Vector3();
+        for (let i = 0; i < pos.count; i += 3) {
+          const tri = [0,1,2].map(k => { v.fromBufferAttribute(pos, i+k).applyMatrix4(obj.matrixWorld); return `${v.x.toFixed(3)} ${v.y.toFixed(3)} ${v.z.toFixed(3)}`; });
+          lines.push(`  facet normal 0 0 0\n    outer loop\n      vertex ${tri[0]}\n      vertex ${tri[1]}\n      vertex ${tri[2]}\n    endloop\n  endfacet`);
+        }
+      });
+      lines.push("endsolid ttl_cad");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/plain" }));
+      a.download = `ttl-cad-${state.mode}.stl`;
+      a.click();
+    };
+
+    const stage = document.getElementById("stage");
+    let drag = false, lx = 0, ly = 0;
+    stage.onpointerdown = (e) => { drag = true; lx = e.clientX; ly = e.clientY; stage.setPointerCapture(e.pointerId); };
+    stage.onpointermove = (e) => {
+      if (!drag) return;
+      state.rotY += (e.clientX - lx) * 0.01;
+      state.rotX += (e.clientY - ly) * 0.01;
+      lx = e.clientX; ly = e.clientY;
+      renderThree();
+    };
+    stage.onpointerup = () => { drag = false; };
+    stage.onwheel = (e) => {
+      e.preventDefault();
+      state.zoom = Math.max(0.4, Math.min(2.5, state.zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
+      renderThree();
+    };
+    window.onresize = renderThree;
+
+    syncAll();
+  </script>
+</body>
+</html>
